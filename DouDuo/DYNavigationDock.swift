@@ -100,7 +100,17 @@ struct DYSystemTabBar: ViewModifier {
     var owner: DYMainTab? = nil
     @AppStorage(DDChromeMode.key) private var mode = DDChromeMode.classic.rawValue
     @ViewBuilder func body(content: Content) -> some View {
-        if #available(iOS 27.1, *), mode == DDChromeMode.duoClassic.rawValue {
+        #if NO_IOS27_SDK
+        if DDChromeMode.isClassicChrome(mode) {
+            content.toolbarVisibility(.hidden, for: .tabBar)
+                .toolbarBackgroundVisibility(.hidden, for: .bottomBar)
+                .safeAreaPadding(.bottom, hidden || owner == nil ? 0 : DYClassicBottomBarHeight)
+                .onChange(of: hidden, initial: true) { _, h in
+                    if let owner { DYClassicBarState.shared.set(owner, hidden: h) }
+                }
+        } else { content }
+        #else
+        if #available(iOS 27.1, *), DDChromeMode.isClassicChrome(mode) {
             content.toolbarVisibility(.hidden, for: .tabBar)
                 .toolbarVerticalBehavior(.disabled)
                 .toolbarBackgroundVisibility(.hidden, for: .bottomBar)
@@ -109,6 +119,7 @@ struct DYSystemTabBar: ViewModifier {
                     if let owner { DYClassicBarState.shared.set(owner, hidden: h) }
                 }
         } else { content }
+        #endif
     }
 }
 
@@ -181,7 +192,9 @@ struct DYHiddenWhilePlaying: ViewModifier {
     }
 }
 
+#if !NO_IOS27_SDK
 @available(iOS 27.1, *)
+#endif
 struct DYClassicBottomBar<More: View>: View {
     static var height: CGFloat { DYClassicBottomBarHeight }
     let tab: DYMainTab
@@ -305,9 +318,15 @@ struct DYVideoToolbarActions {
     var boost: DYBoostControl? = nil
 }
 
+#if !NO_IOS27_SDK
 @available(iOS 27.1, *)
+#endif
 struct DYNativeVideoActions: View {
+    #if !NO_IOS27_SDK
     @Environment(\.toolbarVerticalEdge) private var verticalEdge
+    #else
+    private var verticalEdge: HorizontalEdge? { nil }
+    #endif
     @Environment(\.dyStacksLandscapeComments) private var stacksLandscapeComments
     @Environment(\.dyHingeClosed) private var hingeClosed
     let actions: DYVideoToolbarActions?
@@ -382,6 +401,7 @@ struct DYNativeVideoActions: View {
             }
         }
         .toolbar {
+            #if !NO_IOS27_SDK
             ToolbarItem(placement: .primaryAction) {
                 Group {
                     if let onBack { standaloneControls(onBack) }
@@ -424,6 +444,7 @@ struct DYNativeVideoActions: View {
             .axisBehavior(.verticalPreferred)
             .visibilityPriority(.high)
             .hidden(actions == nil || verticalEdge == nil || isClean)
+            #endif
         }
         // Retain the last measured slot across navigation and sheets.
     }
@@ -539,7 +560,9 @@ struct DYAuthorFollowMark: View {
     }
 }
 
+#if !NO_IOS27_SDK
 @available(iOS 27.1, *)
+#endif
 struct DYClassicBottomBarHost<More: View>: View {
     let tab: DYMainTab
     let unread: Int

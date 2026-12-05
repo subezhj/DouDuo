@@ -13,6 +13,7 @@ struct DYSettingsScreen: View {
     @Environment(\.colorScheme) private var scheme
     @AppStorage(DDAppearance.key) private var appearance = DDAppearance.dark.rawValue
     @AppStorage(DDChromeMode.key) private var chromeMode = DDChromeMode.classic.rawValue
+    @AppStorage(DDTextSize.key) private var textSize = DDTextSize.standard.rawValue
     @AppStorage(DYVideoAmbient.key) private var ambientLevel = DYVideoAmbient.defaultLevel
     @AppStorage(DYAutoPiP.storageKey) private var autoPiP = false
     @AppStorage(DYLaunchMute.key) private var launchMuted = false
@@ -57,6 +58,16 @@ struct DYSettingsScreen: View {
                         }
                         .labelsHidden()
                         .accessibilityIdentifier("settings.chrome")
+                    }
+                    DDSettingRow(icon: "textformat.size", tint: DDSettingTint.gray, title: "字体大小") {
+                        Picker("字体大小", selection: $textSize) {
+                            ForEach(DDTextSize.allCases) { s in
+                                Text(s.title).tag(s.rawValue)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 204)
+                        .accessibilityIdentifier("settings.textSize")
                     }
                 } header: { Text("界面") }
 

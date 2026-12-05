@@ -2660,11 +2660,15 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
                     let railX = edge == .leading ? outerPadding : geometry.size.width - outerPadding - 54
                     let railFrame = CGRect(x: railX, y: geometry.size.height - 92 - railHeight, width: 54, height: railHeight)
                     let cameraDrop: CGFloat = {
+                        #if !NO_IOS27_SDK
                         guard short, #available(iOS 27.1, *) else { return 0 }
                         return DYReservedNudge.mirroredBottomDrop(
                             geometry, rail: railFrame,
                             screenSpan: -safeGeometry.safeAreaInsets.top...(geometry.size.height + safeGeometry.safeAreaInsets.bottom),
                             maxDrop: 92)
+                        #else
+                        return 0
+                        #endif
                     }()
                     // 长按加速时整列淡出（入口 + 按钮 + 进度环），和默认模式一致（issue #4）
                     DDBoostFade {
@@ -3063,19 +3067,42 @@ struct DDClassicTopInset: ViewModifier {
 /// - rail 简洁：页签收进右侧功能栏的圆形模块入口，搜索进该入口的菜单
 /// - minimal 极简：同简洁，并且隐藏作者和标题
 enum DDChromeMode: String, CaseIterable, Identifiable {
-    case classic, rail, minimal, duoClassic
+    case classic, rail, minimal, duoClassic, iphoneCompact
     static let key = "douyin_chrome_mode_v1"
     var id: String { rawValue }
     var title: String {
-        switch self { case .classic: "默认"; case .rail: "简洁"; case .minimal: "极简"; case .duoClassic: "经典" }
+        switch self {
+        case .classic: "默认"
+        case .rail: "简洁"
+        case .minimal: "极简"
+        case .duoClassic: "经典"
+        case .iphoneCompact: "直板"
+        }
     }
     var symbol: String {
-        switch self { case .classic: "rectangle.topthird.inset.filled"; case .rail: "sidebar.right"; case .minimal: "rectangle"; case .duoClassic: "play.rectangle.on.rectangle" }
+        switch self {
+        case .classic: "rectangle.topthird.inset.filled"
+        case .rail: "sidebar.right"
+        case .minimal: "rectangle"
+        case .duoClassic: "play.rectangle.on.rectangle"
+        case .iphoneCompact: "iphone"
+        }
     }
     var usesRail: Bool { self == .rail || self == .minimal }
+    var usesClassicChrome: Bool { self == .duoClassic || self == .iphoneCompact }
+    static func isClassicChrome(_ raw: String) -> Bool {
+        raw == DDChromeMode.duoClassic.rawValue || raw == DDChromeMode.iphoneCompact.rawValue
+    }
+    static func isCompactPhone(_ raw: String) -> Bool {
+        raw == DDChromeMode.iphoneCompact.rawValue
+    }
     static var availableCases: [Self] {
+        #if NO_IOS27_SDK
+        return allCases
+        #else
         if #available(iOS 27.1, *) { return allCases }
         return [.classic, .rail, .minimal]
+        #endif
     }
     var hidesInfo: Bool { self == .minimal }
 }
@@ -3220,7 +3247,12 @@ struct DYVideoPage: View {
 
     var body: some View {
         Group {
-            if #available(iOS 27.1, *), chromeModeRaw == DDChromeMode.duoClassic.rawValue {
+            #if NO_IOS27_SDK
+            let useClassic = DDChromeMode.isClassicChrome(chromeModeRaw)
+            #else
+            let useClassic: Bool = { if #available(iOS 27.1, *) { return DDChromeMode.isClassicChrome(chromeModeRaw) }; return false }()
+            #endif
+            if useClassic {
                 DYClassicVideoPage(item: item, isCurrent: isCurrent && !searchCoversVideo && !filterPresented, insets: insets, resume: resume,
                     liked: liked, collected: collected, onLike: onLike, onCollect: onCollect,
                     onDoubleTap: onDoubleTap, onComments: onComments, onAuthor: onAuthor,
@@ -3253,7 +3285,12 @@ struct DouyinFeedScreen: View {
     @StateObject private var shared = DYFeedShared()
     var body: some View {
         Group {
-            if #available(iOS 27.1, *), chromeModeRaw == DDChromeMode.duoClassic.rawValue {
+            #if NO_IOS27_SDK
+            let useClassic = DDChromeMode.isClassicChrome(chromeModeRaw)
+            #else
+            let useClassic: Bool = { if #available(iOS 27.1, *) { return DDChromeMode.isClassicChrome(chromeModeRaw) }; return false }()
+            #endif
+            if useClassic {
                 DYClassicFeedScreen(bridge: shared.bridge, feed: shared.feed)
             } else {
                 DYUpstreamFeedScreen(bridge: shared.bridge, feed: shared.feed)
@@ -3287,7 +3324,24 @@ extension EnvironmentValues {
     @Entry var dyStandaloneBackIdentifier = "douyin.list.back"
 }
 
+private extension View {
+    @ViewBuilder
+    func dyDisableNavMinimization() -> some View {
+        #if !NO_IOS27_SDK
+        if #available(iOS 27.1, *) {
+            self.toolbarMinimizationBehavior(.never, for: .navigationBar)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+}
+
+#if !NO_IOS27_SDK
 @available(iOS 27.1, *)
+#endif
 struct DYClassicFeedScreen: DYRecommendFeedHost {
     init(bridge: DouyinBridge, feed: DYFeedModel) {
         self.bridge = bridge
@@ -3388,6 +3442,8 @@ struct DYClassicFeedScreen: DYRecommendFeedHost {
     private var overlayOpen: Bool { hashtagFilterPresented || (showSearch && (!searchIsSplit || searchSession?.presentsVideo == true)) || showMine || showMessages || authorWorkOpen || (authorTarget != nil && !supportsSidePanel) }
     /// 全局播放速度；长按临时倍速不修改持久化偏好。
     @AppStorage("douyin_playback_rate_v1") private var playbackRate = 1.0
+    @AppStorage(DDChromeMode.key) private var chromeModeRaw = DDChromeMode.classic.rawValue
+    private var isCompactPhone: Bool { DDChromeMode.isCompactPhone(chromeModeRaw) }
     @State var noticeUnread = 0
     @State private var wideToken = UUID()
     @State private var topChrome = CGRect.zero
@@ -3403,7 +3459,7 @@ struct DYClassicFeedScreen: DYRecommendFeedHost {
         !showSearch && (residentComments || (supportsSidePanel && (authorTarget != nil || (showComments && !presentsLandscapeComments))))
     }
     private var hidesVideoChrome: Bool { (!showSearch && (showComments || residentComments || authorTarget != nil)) || liveRoomOpen }
-    private var innerPortrait: Bool { stacksLandscapeComments && !hingeClosed }
+    private var innerPortrait: Bool { DYDuoMetrics.isDuoHardware && stacksLandscapeComments && !hingeClosed }
     private var compactDuoHeader: Bool { hingeClosed || innerPortrait }
     private var anchorsHeaderToWindow: Bool { horizontalCommentStatus || compactDuoHeader }
 
@@ -3438,7 +3494,7 @@ struct DYClassicFeedScreen: DYRecommendFeedHost {
         if tab == .live { Task { await live.load(bridge, reset: true) } }
     }
 
-    var body: some View {
+    private var bodyCore: some View {
         systemTabs
         .modifier(DYSearchPresentation(bridge: bridge, session: $searchSession, isSplit: $searchIsSplit,
                                       onOpen: { showComments = false }))
@@ -3633,6 +3689,10 @@ struct DYClassicFeedScreen: DYRecommendFeedHost {
             preloader.clear()
             DDPlayback.shared.endSettingsCover(settingsCoverID)
         }
+    }
+
+    var body: some View {
+        bodyCore
         .environment(\.dyOpenSettings, { showSettings = true })
         .sheet(isPresented: $showSettings, onDismiss: {
             DDPlayback.shared.endSettingsCover(settingsCoverID)
@@ -3683,6 +3743,90 @@ struct DYClassicFeedScreen: DYRecommendFeedHost {
         .onReceive(DYLikeSyncCenter.shared.$lastChange) { feed.applyExternalLikeChange($0) }
     }
 
+    private var homeTabContent: some View {
+        NavigationStack {
+            layoutRoot
+                .background { DYHomeReselectionGuard(onDoubleTap: { tapChannel(.recommend) }).allowsHitTesting(false) }
+                .ignoresSafeArea(.container, edges: presentsLandscapeComments ? [.top, .horizontal]
+                                 : hidesCommentStatus ? .horizontal : [])
+                .coordinateSpace(.named("douduo.feed"))
+                .environment(\.duoSystemBars, true)
+                .environment(\.duoInlineVideoNavigation, sidePanelOpen || hidesCommentStatus)
+                .environment(\.duoVisibleVideo, $visibleVideo)
+                .environment(\.duoCleanScreen, cleanScreen)
+                .environment(\.dyClassicBottomBar, hidesVideoChrome || cleanScreen ? 0 : DYClassicBottomBarHeight)
+                // Non-folding devices use the custom header. An empty native
+                // navigation bar would intercept its taps and cover Search.
+                .toolbarVisibility(liveRoomOpen || !DYDuoMetrics.isDuoHardware ? .hidden : .visible, for: .navigationBar)
+                .toolbarBackgroundVisibility(.hidden, for: .navigationBar, .bottomBar)
+                .toolbarColorScheme(.dark, for: .navigationBar, .bottomBar)
+                .dyDisableNavMinimization()
+                .scrollEdgeEffectHidden(true, for: .all)
+                // Hide the underlying native selector for compact
+                // sheets too, so dismissing comments does not restore
+                // a previously expanded tab picker over the video rail.
+                .modifier(DYSystemTabBar(hidden: hidesVideoChrome, owner: .home))
+                .modifier(DYCommentBarPolicy(hidesStatus: hidesCommentStatus,
+                                             usesHorizontalStatus: horizontalCommentStatus))
+        }
+        .tint(nil)
+    }
+
+    private var compactDockVisible: Bool {
+        guard isCompactPhone, !DYClassicBarState.shared.hidden.contains(mainTab) else { return false }
+        if mainTab == .home { return !hidesVideoChrome && !showSearch && (!cleanScreen || DYPlaybackVisibility.shared.paused) }
+        return true
+    }
+
+    private var compactBottomDock: some View {
+        HStack(spacing: 4) {
+            compactDockButton(tab: .home, icon: "house", label: "首页", badge: 0)
+            compactDockButton(tab: .messages, icon: "ellipsis.bubble", label: "消息", badge: noticeUnread)
+            compactDockButton(tab: .mine, icon: "person", label: "我的", badge: 0)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .frame(height: 44)
+        .glassEffect(.regular, in: .capsule)
+        .environment(\.colorScheme, .dark)
+        .padding(.bottom, 18)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("douyin.compactDock")
+    }
+
+    private func compactDockButton(tab target: DYMainTab, icon: String, label: String, badge: Int) -> some View {
+        let selected = mainTab == target
+        return Button {
+            if mainTab == target {
+                if target == .home { tapChannel(.recommend) }
+            } else {
+                withAnimation(.snappy(duration: 0.2)) { mainTab = target }
+            }
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                VStack(spacing: 3) {
+                    Image(systemName: icon)
+                        .font(.system(size: 19, weight: selected ? .medium : .light))
+                        .foregroundStyle(selected ? Color.white : Color.white.opacity(0.55))
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: 3.5, height: 3.5)
+                        .opacity(selected ? 1 : 0)
+                }
+                .frame(width: 58, height: 36)
+                .contentShape(Capsule())
+                if badge > 0 {
+                    Circle()
+                        .fill(theme.status.danger.color(for: .dark))
+                        .frame(width: 6, height: 6)
+                        .offset(x: -14, y: 4)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
     private var systemTabs: some View {
         TabView(selection: Binding(get: { mainTab }, set: { mainTab = $0 })) {
             Tab("我的", systemImage: "person.crop.circle", value: DYMainTab.mine) {
@@ -3705,32 +3849,7 @@ struct DYClassicFeedScreen: DYRecommendFeedHost {
             }
             .badge(noticeUnread)
             Tab("首页", systemImage: "house", value: DYMainTab.home) {
-                NavigationStack {
-                    layoutRoot
-                        .background { DYHomeReselectionGuard(onDoubleTap: { tapChannel(.recommend) }).allowsHitTesting(false) }
-                        .ignoresSafeArea(.container, edges: presentsLandscapeComments ? [.top, .horizontal]
-                                         : hidesCommentStatus ? .horizontal : [])
-                        .coordinateSpace(.named("douduo.feed"))
-                        .environment(\.duoSystemBars, true)
-                        .environment(\.duoInlineVideoNavigation, sidePanelOpen || hidesCommentStatus)
-                        .environment(\.duoVisibleVideo, $visibleVideo)
-                        .environment(\.duoCleanScreen, cleanScreen)
-                        .environment(\.dyClassicBottomBar, hidesVideoChrome || cleanScreen ? 0 : DYClassicBottomBarHeight)
-                        // Non-folding devices use the custom header. An empty native
-                        // navigation bar would intercept its taps and cover Search.
-                        .toolbarVisibility(liveRoomOpen || !DYDuoMetrics.isDuoHardware ? .hidden : .visible, for: .navigationBar)
-                        .toolbarBackgroundVisibility(.hidden, for: .navigationBar, .bottomBar)
-                        .toolbarColorScheme(.dark, for: .navigationBar, .bottomBar)
-                        .toolbarMinimizationBehavior(.never, for: .navigationBar)
-                        .scrollEdgeEffectHidden(true, for: .all)
-                        // Hide the underlying native selector for compact
-                        // sheets too, so dismissing comments does not restore
-                        // a previously expanded tab picker over the video rail.
-                        .modifier(DYSystemTabBar(hidden: hidesVideoChrome, owner: .home))
-                        .modifier(DYCommentBarPolicy(hidesStatus: hidesCommentStatus,
-                                                     usesHorizontalStatus: horizontalCommentStatus))
-                }
-                .tint(nil)
+                homeTabContent
             }
         }
         .environment(\.dyForwardOpenChat, { receipt in
@@ -3738,7 +3857,12 @@ struct DYClassicFeedScreen: DYRecommendFeedHost {
             mainTab = .messages
         })
         .overlay(alignment: .bottom) {
-            if !DYClassicBarState.shared.hidden.contains(mainTab) {
+            if isCompactPhone {
+                if compactDockVisible {
+                    compactBottomDock
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
+            } else if !DYClassicBarState.shared.hidden.contains(mainTab) {
                 DYClassicBottomBarHost(tab: mainTab, unread: noticeUnread, immersive: cleanScreen && mainTab == .home,
                                    onSelect: { target in
                                        mainTab = target
@@ -3749,6 +3873,8 @@ struct DYClassicFeedScreen: DYRecommendFeedHost {
                                    }) { moreExtrasMenu }
             }
         }
+        .ignoresSafeArea(.container, edges: isCompactPhone ? .bottom : [])
+        .animation(.snappy(duration: 0.2), value: compactDockVisible)
         // Only the tab selector inherits this accent. Every tab restores the
         // existing default tint; explicitly styled buttons keep their colors.
         .tint(theme.accent.color(for: scheme))
@@ -4060,7 +4186,7 @@ struct DYClassicFeedScreen: DYRecommendFeedHost {
             openSearch()
         } label: {
             Image(systemName: "magnifyingglass")
-                .font(.title2)
+                .font(isCompactPhone ? .system(size: 18, weight: .light) : .title2)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
@@ -4072,26 +4198,57 @@ struct DYClassicFeedScreen: DYRecommendFeedHost {
         .accessibilityHidden(showSearch && searchIsSplit)
     }
 
-    /// 保留原版频道切换；两侧操作及安全区由系统导航栏管理。
+    /// 保留原版频道切换；直板模式采用对称「更多 - 频道 - 搜索」顶栏。
     private var topBar: some View {
-        HStack(spacing: 0) {
-            ForEach(DYClassicChannelDrag.order, id: \.self) { channel in
-                Button { tapChannel(channel) } label: {
-                    VStack(spacing: 3) {
-                        Text(channel.title).font(.headline.weight(tab == channel ? .bold : .medium))
-                            .foregroundStyle(.white.opacity(tab == channel ? 1 : 0.62))
-                        Capsule().fill(.white).frame(width: 16, height: 3)
-                            .opacity(tab == channel ? 1 : 0)
+        Group {
+            if isCompactPhone {
+                ZStack {
+                    HStack {
+                        DYVideoMoreMenu(extras: AnyView(moreExtrasMenu))
+                        Spacer(minLength: 0)
+                        headerSearch
                     }
-                    .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
-                    .accessibilityIdentifier("douyin.channel.\(channel == .follow ? "follow" : channel == .recommend ? "recommend" : "live")")
+                    HStack(spacing: 16) {
+                        ForEach(DYClassicChannelDrag.order, id: \.self) { channel in
+                            Button { tapChannel(channel) } label: {
+                                VStack(spacing: 3) {
+                                    Text(channel.title)
+                                        .font(.system(size: 15.5, weight: tab == channel ? .semibold : .regular))
+                                        .foregroundStyle(.white.opacity(tab == channel ? 1 : 0.62))
+                                    Capsule().fill(.white).frame(width: 14, height: 2.5)
+                                        .opacity(tab == channel ? 1 : 0)
+                                }
+                                .frame(minHeight: 44).contentShape(Rectangle())
+                                .accessibilityIdentifier("douyin.channel.\(channel == .follow ? "follow" : channel == .recommend ? "recommend" : "live")")
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityValue(channel == .recommend && refreshing ? "正在刷新" : tab == channel ? "已选择" : "")
+                            .accessibilityHint(channel == .recommend && tab == .recommend ? "再次点击刷新推荐" : "切换频道")
+                        }
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
                 }
-                .buttonStyle(.plain)
-                .frame(maxWidth: .infinity)
-                .accessibilityValue(channel == .recommend && refreshing ? "正在刷新" : tab == channel ? "已选择" : "")
-                .accessibilityHint(channel == .recommend && tab == .recommend ? "再次点击刷新推荐" : "切换频道")
+            } else {
+                HStack(spacing: 0) {
+                    ForEach(DYClassicChannelDrag.order, id: \.self) { channel in
+                        Button { tapChannel(channel) } label: {
+                            VStack(spacing: 3) {
+                                Text(channel.title).font(.headline.weight(tab == channel ? .bold : .medium))
+                                    .foregroundStyle(.white.opacity(tab == channel ? 1 : 0.62))
+                                Capsule().fill(.white).frame(width: 16, height: 3)
+                                    .opacity(tab == channel ? 1 : 0)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                            .accessibilityIdentifier("douyin.channel.\(channel == .follow ? "follow" : channel == .recommend ? "recommend" : "live")")
+                        }
+                        .buttonStyle(.plain)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityValue(channel == .recommend && refreshing ? "正在刷新" : tab == channel ? "已选择" : "")
+                        .accessibilityHint(channel == .recommend && tab == .recommend ? "再次点击刷新推荐" : "切换频道")
+                    }
+                    headerSearch.frame(maxWidth: .infinity)
+                }
             }
-            headerSearch.frame(maxWidth: .infinity)
         }
         .frame(maxWidth: .infinity)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("douduo.feed")) } action: { topChrome = $0 }
@@ -4211,6 +4368,12 @@ struct DYClassicFeedScreen: DYRecommendFeedHost {
     @ViewBuilder
     private var moreExtrasMenu: some View {
         Section {
+            if isCompactPhone {
+                Toggle(isOn: $cleanScreen) {
+                    Label(cleanScreen ? "退出沉浸" : "沉浸模式", systemImage: cleanScreen ? "eye" : "eye.slash")
+                }
+                .accessibilityIdentifier("douyin.quick.clean")
+            }
             if DYVideoFit.showsLabeledControl(on: .classicMore) {
                 Toggle(isOn: $autoFit) {
                     Label(DYVideoFit.title, systemImage: "arrow.up.left.and.arrow.down.right")
@@ -4677,13 +4840,19 @@ struct DYUpstreamVideoPage: View {
 
 }
 
+#if !NO_IOS27_SDK
 @available(iOS 27.1, *)
+#endif
 struct DYClassicVideoPage: View {
     @Environment(\.dyOfflineVideoPlayback) private var offlinePlayback
     private var usesOfflineFile: Bool { offlinePlayback?.inLibrary == true }
     @Environment(\.duoCleanScreen) private var cleanScreen
     @Environment(\.duoSystemBars) private var systemBars
+    #if !NO_IOS27_SDK
     @Environment(\.toolbarVerticalEdge) private var verticalBarEdge
+    #else
+    private var verticalBarEdge: HorizontalEdge? { nil }
+    #endif
     @Environment(\.dyClassicBottomBar) private var bottomBar
     @Environment(\.duoInlineVideoNavigation) private var inlineNavigation
     @Environment(\.dyStacksLandscapeComments) private var stacksLandscapeComments
@@ -4692,11 +4861,14 @@ struct DYClassicVideoPage: View {
     @Environment(\.duoVisibleVideo) private var visibleVideo
     @Environment(\.horizontalSizeClass) private var hSize
     @Environment(\.verticalSizeClass) private var vSize
+    @AppStorage(DDChromeMode.key) private var chromeModeRaw = DDChromeMode.classic.rawValue
+    private var isCompactPhone: Bool { DDChromeMode.isCompactPhone(chromeModeRaw) }
     private var lowersActionRail: Bool {
-        bottomBar > 0 || systemBars && ((stacksLandscapeComments && !hingeClosed)
+        if isCompactPhone { return systemBars && vSize == .regular }
+        return bottomBar > 0 || systemBars && ((stacksLandscapeComments && !hingeClosed)
             || (!DYDuoMetrics.isDuoHardware && vSize == .regular))
     }
-    private var railWidth: CGFloat { hSize == .compact ? 50 : 54 }
+    private var railWidth: CGFloat { isCompactPhone ? 44 : (hSize == .compact ? 50 : 54) }
     private var chromeSidePadding: CGFloat { 12 }
     private var videoWindow: UIWindow? {
         UIApplication.shared.connectedScenes
@@ -4711,6 +4883,7 @@ struct DYClassicVideoPage: View {
         max(insets.trailing, videoWindow?.safeAreaInsets.right ?? 0)
     }
     private var actionRailTrailingPadding: CGFloat {
+        if isCompactPhone { return 12 }
         guard !inlineNavigation, bottomBar == 0 else { return chromeSidePadding }
         // Follow the runtime system column, including the existing optical inset
         // used by Duo chrome. The column midpoint includes the outer side margin.
@@ -4718,10 +4891,14 @@ struct DYClassicVideoPage: View {
                    + theme.media.expandedRailOpticalInset)
     }
     private var mediaBottomInset: CGFloat {
+        if isCompactPhone, systemBars, verticalBarEdge == nil {
+            // 直板模式：底栏位于物理底边 18~62pt；进度条精准悬停在 74pt
+            return 82
+        }
         // A vertical system toolbar already occupies the side column. After
         // rotation NavigationStack can retain its previous bottom-bar inset;
         // only the physical home-indicator inset belongs below this video.
-        bottomBar > 0 ? bottomBar + 4
+        return bottomBar > 0 ? bottomBar + 4
             : systemBars && verticalBarEdge != nil ? DYDuoMetrics.windowBottomInset : insets.bottom
     }
     private var contentInsets: EdgeInsets {
@@ -4730,7 +4907,7 @@ struct DYClassicVideoPage: View {
         // The 24 pt edge tuck is for the trailing Duo column. Restore the
         // complete system bottom inset when tabs become horizontal in portrait.
         let bottom = bottomBar > 0 ? 0 : verticalBarEdge == nil && !inlineNavigation ? min(insets.bottom, 24) : 0
-        if bottomBar > 0 { return EdgeInsets(top: 0, leading: max(insets.leading, left), bottom: 0, trailing: 0) }
+        if bottomBar > 0 || isCompactPhone { return EdgeInsets(top: 0, leading: max(insets.leading, left), bottom: 0, trailing: 0) }
         return EdgeInsets(top: 0, leading: max(insets.leading, left),
                           bottom: bottom, trailing: inlineNavigation ? 0 : max(systemColumnInset, railWidth + chromeSidePadding))
     }
@@ -4803,61 +4980,68 @@ struct DYClassicVideoPage: View {
         self.onChannelDragEnd = onChannelDragEnd
     }
 
+    private var playerTopInset: CGFloat {
+        isCompactPhone ? max(insets.top, DYDuoMetrics.windowSafeTop) + 52 : insets.top
+    }
+
+    private var playerBottomInset: CGFloat {
+        isCompactPhone ? mediaBottomInset : mediaBottomInset + (bottomBar > 0 ? 14 : 0)
+    }
+
+    @ViewBuilder
+    private func mediaContent(_ fg: Color) -> some View {
+        if item.images.isEmpty,
+           let source = usesOfflineFile ? offlinePlayback?.localURL() : item.play.flatMap(URL.init(string:)) {
+            let url = usesOfflineFile ? source : (DYVideoCache.localURL(item.id) ?? source)
+            PlayerPage.external(id: item.id, title: item.desc, url: url, durationSec: item.duration,
+                                isActive: isCurrent, topInset: playerTopInset, bottomInset: playerBottomInset,
+                                resumePosition: resume, compactChrome: true,
+                                preparedPlayer: usesOfflineFile ? nil : { preloader.take(item.id) },
+                                returnPlayer: usesOfflineFile ? nil : { preloader.giveBack(item.id, $0) },
+                                onEnded: autoNext ? onEnded : nil,
+                                onDoubleTap: {
+                                    onDoubleTap()
+                                    heart = true
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { heart = false }
+                                },
+                                onSavePosition: onSavePosition, onClose: {}, fillWidth: autoFit,
+                                onFillWidthChange: { autoFit = $0 },
+                                danmaku: danmakuOn ? dm.items : [],
+                                altURL: usesOfflineFile ? nil : source,
+                                quality: item.q,
+                                fastURL: usesOfflineFile ? nil : item.playFast.flatMap(URL.init(string:)),
+                                posterURL: usesOfflineFile ? nil : item.cover.flatMap(URL.init(string:)),
+                                videoAspect: item.videoAspect,
+                                headEndSeconds: nil,
+                                continuationURL: nil,
+                                onSwipeLeft: onChannelDrag == nil && !cleanScreen ? { (onNavigateLeft ?? onAuthor)() } : nil,
+                                onSwipeRight: onChannelDrag == nil && !cleanScreen ? { onShowFollowing?() } : nil,
+                                onContextMenu: { if !cleanScreen { showOptions = true } },
+                                boost: boost,
+                                onHorizontalDrag: cleanScreen ? nil : onChannelDrag,
+                                onHorizontalDragEnd: cleanScreen ? nil : onChannelDragEnd)
+                .environment(\.duoContentInsets, contentInsets)
+                .environment(\.dyUsesClassicVideoLayout, true)
+        } else if usesOfflineFile {
+            ContentUnavailableView("这个离线视频已移除", systemImage: "airplane")
+        } else {
+            DYImageGallery(images: item.images,
+                           musicURL: item.musicURL.flatMap(URL.init(string:)),
+                           isActive: isCurrent,
+                           muted: DYGalleryAudio.globalMuted,
+                           hidesIndex: cleanScreen,
+                           onDoubleTap: {
+                               onDoubleTap()
+                               heart = true
+                               DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { heart = false }
+                           })
+        }
+    }
+
     var body: some View {
         let fg = theme.media.onMedia.color(for: scheme)
         ZStack(alignment: .bottomLeading) {
-            if item.images.isEmpty,
-               let source = usesOfflineFile ? offlinePlayback?.localURL() : item.play.flatMap(URL.init(string:)) {
-                // 只用「整条缓存」或「在线流」：不再走头部缓存 + 接续（那一下切换必然闪/卡）
-                // 注意：不要拿「预存的第一段」起播——半截 MP4 的样本表指向文件尾，
-                // AVFoundation 会直接报 -11828（实测长横屏视频因此黑屏 14–28 秒）。
-                // 长视频：整条缓存好了本地播，没缓存好就走重定向地址流播（1–2 秒起播）。
-                let url = usesOfflineFile ? source : (DYVideoCache.localURL(item.id) ?? source)
-                // 复用播放器：左右切换作者/关注、双击点赞、分区长按、竖滑切视频、底部拖动进度及 VLC 兜底
-                PlayerPage.external(id: item.id, title: item.desc, url: url, durationSec: item.duration,
-                                    isActive: isCurrent, topInset: insets.top, bottomInset: mediaBottomInset + (bottomBar > 0 ? 14 : 0),
-                                    resumePosition: resume, compactChrome: true,
-                                    preparedPlayer: usesOfflineFile ? nil : { preloader.take(item.id) },
-                                    returnPlayer: usesOfflineFile ? nil : { preloader.giveBack(item.id, $0) },
-                                    onEnded: autoNext ? onEnded : nil,
-                                    onDoubleTap: {
-                                        onDoubleTap()
-                                        heart = true
-                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { heart = false }
-                                    },
-                                    onSavePosition: onSavePosition, onClose: {}, fillWidth: autoFit,
-                                    onFillWidthChange: { autoFit = $0 },
-                                    danmaku: danmakuOn ? dm.items : [],
-                                    altURL: usesOfflineFile ? nil : source,
-                                    quality: item.q,
-                                    fastURL: usesOfflineFile ? nil : item.playFast.flatMap(URL.init(string:)),
-                                    posterURL: usesOfflineFile ? nil : item.cover.flatMap(URL.init(string:)),
-                                    videoAspect: item.videoAspect,
-                                    headEndSeconds: nil,
-                                    continuationURL: nil,
-                                    onSwipeLeft: onChannelDrag == nil && !cleanScreen ? { (onNavigateLeft ?? onAuthor)() } : nil,
-                                    onSwipeRight: onChannelDrag == nil && !cleanScreen ? { onShowFollowing?() } : nil,
-                                    onContextMenu: { if !cleanScreen { showOptions = true } },
-                                    boost: boost,
-                                    onHorizontalDrag: cleanScreen ? nil : onChannelDrag,
-                                    onHorizontalDragEnd: cleanScreen ? nil : onChannelDragEnd)
-                    .environment(\.duoContentInsets, contentInsets)
-                    .environment(\.dyUsesClassicVideoLayout, true)
-            } else if usesOfflineFile {
-                ContentUnavailableView("这个离线视频已移除", systemImage: "airplane")
-            } else {
-                // 图集也要有背景音乐（原来只翻图、没声音）
-                DYImageGallery(images: item.images,
-                               musicURL: item.musicURL.flatMap(URL.init(string:)),
-                               isActive: isCurrent,
-                               muted: DYGalleryAudio.globalMuted,
-                               hidesIndex: cleanScreen,
-                               onDoubleTap: {
-                                   onDoubleTap()
-                                   heart = true
-                                   DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { heart = false }
-                               })
-            }
+            mediaContent(fg)
 
             if heart && !cleanScreen {
                 Image(systemName: "heart.fill")
@@ -4870,13 +5054,19 @@ struct DYClassicVideoPage: View {
             }
 
             if !cleanScreen && !inlineCommentVisible {
+                if isCompactPhone {
+                    LinearGradient(colors: [.clear, .black.opacity(0.52)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 230)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .allowsHitTesting(false)
+                }
                 info(fg)
                     .frame(maxWidth: bottomBar > 0 ? 560 : .infinity, alignment: .leading)
-                    .padding(.trailing, bottomBar > 0 ? railWidth + chromeSidePadding * 2 : 0)
+                    .padding(.trailing, isCompactPhone ? railWidth + 20 : (bottomBar > 0 ? railWidth + chromeSidePadding * 2 : 0))
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, chromeSidePadding)
+                    .padding(.horizontal, isCompactPhone ? 16 : chromeSidePadding)
                     .padding(contentInsets)
-                    .padding(.bottom, DYDuoMetrics.mediaBottomPadding(mediaBottomInset) + (item.images.isEmpty ? 16 * ui : 16) + (bottomBar > 0 ? 14 : 0))
+                    .padding(.bottom, DYDuoMetrics.mediaBottomPadding(mediaBottomInset) + (isCompactPhone ? 22 : (item.images.isEmpty ? 16 * ui : 16) + (bottomBar > 0 ? 14 : 0)))
             }
         }
         .overlay(alignment: .trailing) {
@@ -4889,7 +5079,9 @@ struct DYClassicVideoPage: View {
                         let viewportBottom = viewport.frame(in: .global).maxY
                         let windowBottom = videoWindow?.bounds.maxY ?? viewportBottom
                         // Keep the rail beside the description and clear of the home dock.
-                        let bottomPadding = max(0, viewportBottom - windowBottom + 96) + bottomBar
+                        let bottomPadding = isCompactPhone
+                            ? max(0, viewportBottom - windowBottom + 90)
+                            : max(0, viewportBottom - windowBottom + 96) + bottomBar
                         rail.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                             .padding(.bottom, bottomPadding)
                     }
@@ -4958,30 +5150,89 @@ struct DYClassicVideoPage: View {
         visibleVideo.wrappedValue = item
     }
 
-    /// 作者、文案、元数据、音乐；音乐贴近进度条，作者头像归入互动栏。
+    /// 作者、文案、元数据、音乐；音乐贴近进度条，作者头像归入互动栏（直板模式放回作者名左侧）。
     private func info(_ fg: Color) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: isCompactPhone ? 6 : 5) {
             if let product = item.product { DYProductPill(product: product, foreground: fg) }
-            Button(action: onAuthor) {
-                Text("@" + item.author.name).font(.headline.weight(.bold))
-                    .foregroundStyle(fg).lineLimit(1)
+            if isCompactPhone {
+                HStack(spacing: 8) {
+                    Button(action: guardedAuthor) {
+                        Group {
+                            if let authorImage {
+                                Image(uiImage: authorImage).resizable().scaledToFill()
+                            } else {
+                                Image(systemName: "person.crop.circle.fill")
+                                    .resizable().scaledToFit()
+                                    .foregroundStyle(fg.opacity(0.85))
+                            }
+                        }
+                        .frame(width: 30, height: 30)
+                        .clipShape(Circle())
+                        .overlay(Circle().stroke(.white.opacity(0.45), lineWidth: 0.75))
+                    }
+                    .buttonStyle(.plain)
+                    Button(action: onAuthor) {
+                        Text("@" + item.author.name).font(.subheadline.weight(.bold))
+                            .foregroundStyle(fg).lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("douyin.author")
+                    if bridge != nil, !authorFollowed,
+                       item.author.uid?.isEmpty == false || item.author.secUid?.isEmpty == false {
+                        Button {
+                            guard !boost.blocksTap else { return }
+                            Task { await followAuthor() }
+                        } label: {
+                            Text(followBusy ? "…" : "+ 关注")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(theme.status.danger.color(for: scheme), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(followBusy)
+                        .accessibilityLabel("关注 " + item.author.name)
+                        .accessibilityIdentifier("douyin.author.followBadge")
+                    }
+                }
+            } else {
+                Button(action: onAuthor) {
+                    Text("@" + item.author.name).font(.headline.weight(.bold))
+                        .foregroundStyle(fg).lineLimit(1)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("douyin.author")
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("douyin.author")
             if !item.desc.isEmpty {
                 DYClassicExpandableTitle(text: item.desc, foreground: fg.opacity(0.9),
                                   secondary: fg.opacity(0.7), hashtagNames: item.hashtagNames ?? [],
                                   onExpand: expandVideoCaption.map { open in { open(item) } })
             }
-            DYWorkMetadataText(item: item, active: isCurrent)
-                .font(.caption2.weight(.regular))
-                .foregroundStyle(fg.opacity(0.62))
-                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-            if !item.music.isEmpty {
-                Label(item.music, systemImage: "music.note")
-                    .font(.caption2).lineLimit(1)
-                    .foregroundStyle(fg.opacity(0.54))
-                    .accessibilityIdentifier("douyin.video.music")
+            if isCompactPhone {
+                HStack(spacing: 8) {
+                    DYWorkMetadataText(item: item, active: isCurrent)
+                        .font(.caption2.weight(.regular))
+                        .foregroundStyle(fg.opacity(0.62))
+                        .lineLimit(1)
+                    if !item.music.isEmpty {
+                        Label(item.music, systemImage: "music.note")
+                            .font(.caption2).lineLimit(1)
+                            .foregroundStyle(fg.opacity(0.54))
+                            .accessibilityIdentifier("douyin.video.music")
+                    }
+                }
+            } else {
+                DYWorkMetadataText(item: item, active: isCurrent)
+                    .font(.caption2.weight(.regular))
+                    .foregroundStyle(fg.opacity(0.62))
+                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                if !item.music.isEmpty {
+                    Label(item.music, systemImage: "music.note")
+                        .font(.caption2).lineLimit(1)
+                        .foregroundStyle(fg.opacity(0.54))
+                        .accessibilityIdentifier("douyin.video.music")
+                }
             }
         }
         .themeShadow(.mediaLabel)
@@ -5020,12 +5271,22 @@ struct DYClassicVideoPage: View {
     }
 
     private func actionCapsule(_ foreground: Color) -> some View {
-        actions(foreground)
-            .padding(.vertical, 8)
-            .frame(width: DYRailCapsule.width)
-            .ddMediaGlassCapsule()
-            .frame(width: DYRailCapsule.columnWidth)
-            .modifier(DYHoldBoostArea(control: item.images.isEmpty ? boost : nil))
+        Group {
+            if isCompactPhone {
+                actions(foreground)
+                    .frame(width: railWidth)
+                    .padding(.vertical, 10)
+                    .glassEffect(.regular, in: .capsule)
+                    .environment(\.colorScheme, .dark)
+            } else {
+                actions(foreground)
+                    .padding(.vertical, 8)
+                    .frame(width: DYRailCapsule.width)
+                    .ddMediaGlassCapsule()
+                    .frame(width: DYRailCapsule.columnWidth)
+            }
+        }
+        .modifier(DYHoldBoostArea(control: item.images.isEmpty ? boost : nil))
     }
 
     private func toolbarActions(_ fg: Color) -> DYVideoToolbarActions {
@@ -5059,8 +5320,8 @@ struct DYClassicVideoPage: View {
     /// One set of actions for the current work. Home hosts it above the native
     /// tab selector; standalone work players retain their per-page controls.
     private func actions(_ fg: Color) -> some View {
-        VStack(spacing: theme.media.actionItemSpacing) {
-            authorButton
+        VStack(spacing: isCompactPhone ? 8 : theme.media.actionItemSpacing) {
+            if !isCompactPhone { authorButton }
             railItem(liked ? "heart.fill" : "heart", DYFormat.count(item.stats.digg + (liked ? 1 : 0)),
                      tint: liked ? theme.status.danger.color(for: scheme) : fg, "douyin.like", onLike)
             railItem("ellipsis.bubble", DYFormat.count(item.stats.comment), tint: fg, "douyin.comments", onComments)
@@ -5078,18 +5339,29 @@ struct DYClassicVideoPage: View {
 
     private func railItem(_ icon: String, _ text: String, tint: Color, _ id: String, _ act: @escaping () -> Void) -> some View {
         Button(action: { if !boost.blocksTap { act() } }) {
-            VStack(spacing: 2) {
-                Image(systemName: icon)
-                    .font(.system(size: theme.media.actionGlyphSize, weight: .regular, design: .rounded))
-                    .foregroundStyle(tint)
-                    .frame(width: 34, height: 34)
+            VStack(spacing: isCompactPhone ? 3 : 2) {
+                if isCompactPhone {
+                    Image(systemName: icon)
+                        .font(.system(size: 19, weight: .light))
+                        .foregroundStyle(tint)
+                        .frame(height: 23)
+                } else {
+                    Image(systemName: icon)
+                        .font(.system(size: theme.media.actionGlyphSize, weight: .regular, design: .rounded))
+                        .foregroundStyle(tint)
+                        .frame(width: 34, height: 34)
+                }
                 if !text.isEmpty {
-                    Text(text).font(.caption2.weight(.medium)).monospacedDigit()
+                    Text(text)
+                        .font(isCompactPhone ? .system(size: 10.5, weight: .regular) : .caption2.weight(.medium))
+                        .monospacedDigit()
                         .foregroundStyle(theme.media.onMediaSecondary.color(for: scheme))
                         .lineLimit(1).minimumScaleFactor(0.7)
                 }
             }
-            .frame(width: DYRailCapsule.width, height: text.isEmpty ? 36 : 50, alignment: .top)
+            .frame(width: isCompactPhone ? railWidth : DYRailCapsule.width,
+                   height: isCompactPhone ? (text.isEmpty ? 36 : 41) : (text.isEmpty ? 36 : 50),
+                   alignment: isCompactPhone ? .center : .top)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -5200,8 +5472,12 @@ struct DYCommentPanel: View {
     @AppStorage(DDChromeMode.key) private var chromeModeRaw = DDChromeMode.classic.rawValue
     /// 评论面板四种界面统一用经典样式。
     private var usesClassicComments: Bool {
+        #if NO_IOS27_SDK
+        return true
+        #else
         if #available(iOS 27.1, *) { return true }
         return false
+        #endif
     }
     let bridge: DouyinBridge
     let aweme: DYAweme

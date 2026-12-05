@@ -645,7 +645,7 @@ struct DYMessagesScreen: View {
     @State private var shareOpenFailed = false
     @State private var shareOpenAttempt = 0
     @State private var handledShareRequest = ""
-    private var keepsSharedChatDock: Bool { openedFromShare && chromeModeRaw == DDChromeMode.duoClassic.rawValue }
+    private var keepsSharedChatDock: Bool { openedFromShare && DDChromeMode.isClassicChrome(chromeModeRaw) }
     private var compactSidebar: Bool { sidebarVisible && sidebarWidth < 250 }
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var scheme
@@ -722,6 +722,7 @@ struct DYMessagesScreen: View {
                         // iOS 27.1+ 简洁/极简：返回 / 分类 / 更多 / 我的 全在自绘右侧栏（messageRail），样式和位置跟视频页右侧栏一致。
                         // 经典模式：系统竖栏本身有 我的/消息/首页 Tab，再画一根栏会叠在同一列 →
                         // 返回、分类、更多改成系统竖栏里的项，由系统跟 Tab 一起排（同视频页经典模式），「我的」用系统 Tab 那个。
+                        #if !NO_IOS27_SDK
                         if #available(iOS 27.1, *), isClassicChrome {
                             if navigation.hasDetail {
                                 ToolbarItem(placement: .primaryAction) { detailBackButton }
@@ -733,8 +734,9 @@ struct DYMessagesScreen: View {
                                 .axisBehavior(.verticalPreferred)
                                 .visibilityPriority(.high)
                         }
+                        #endif
                         if #unavailable(iOS 27.1) {
-                            if !navigation.hasDetail && (chromeModeRaw != DDChromeMode.duoClassic.rawValue || onClose != nil) {
+                            if !navigation.hasDetail && (!DDChromeMode.isClassicChrome(chromeModeRaw) || onClose != nil) {
                                 ToolbarItem(placement: .cancellationAction) { rootBackButton }
                             }
                             if navigation.hasDetail {
@@ -960,7 +962,7 @@ struct DYMessagesScreen: View {
 
     /// Both panes keep their identity while resizing. Explicit widths make the
     /// divider authoritative; ArrangementView treats layout ratios as preferences.
-    @ContentBuilder
+    @ViewBuilder
     private var messageContent: some View {
         if #available(iOS 27.1, *) {
             // 右侧栏跟视频页一样用 DYAdaptiveActionRail：读系统竖栏那一列的宽度，伸进去居中对齐，
@@ -1078,9 +1080,22 @@ struct DYMessagesScreen: View {
                 .onChange(of: geo.size, initial: true) { _, size in
                     messageSize = size
                 }
-                .onHingeChange { _, context in isHalfFolded = context.hinge?.status == .partiallyOpen }
+                .modifier(DYMessageHingeObserver(isHalfFolded: $isHalfFolded))
             }
             .modifier(DYEdgeSwipeBack(action: backFromMessage))
+        }
+    }
+
+    private struct DYMessageHingeObserver: ViewModifier {
+        @Binding var isHalfFolded: Bool
+        func body(content: Content) -> some View {
+            #if !NO_IOS27_SDK
+            if #available(iOS 27.1, *) {
+                content.onHingeChange { _, context in isHalfFolded = context.hinge?.status == .partiallyOpen }
+            } else { content }
+            #else
+            content
+            #endif
         }
     }
 
@@ -1091,7 +1106,7 @@ struct DYMessagesScreen: View {
     private var messageRail: some View {
         VStack(spacing: theme.media.actionGroupSpacing) {
             // 返回：单独一颗圆（跟视频页从搜索进入时的返回圆钮一致）
-            if (!showingMine && navigation.hasDetail) || chromeModeRaw != DDChromeMode.duoClassic.rawValue || onClose != nil {
+            if (!showingMine && navigation.hasDetail) || !DDChromeMode.isClassicChrome(chromeModeRaw) || onClose != nil {
                 Button {
                     // 信息、我的是并列两页：返回只退当前页里的上一层，到顶就关掉整页回视频（不再「我的 → 返回 → 信息」）
                     if !showingMine && navigation.hasDetail { backFromMessage() }
@@ -1136,7 +1151,7 @@ struct DYMessagesScreen: View {
                 .frame(width: Self.railWidth, height: 48 * 4 + theme.media.actionItemSpacing * 3 + 16)
             }
             // 我的：直接进「我的」
-            if mineContent != nil || (onMine != nil && chromeModeRaw != DDChromeMode.duoClassic.rawValue) {
+            if mineContent != nil || (onMine != nil && !DDChromeMode.isClassicChrome(chromeModeRaw)) {
                 VStack(spacing: theme.media.actionItemSpacing) {
                     railButton(icon: "bubble.left.and.bubble.right", title: "信息", selected: !showingMine, badge: 0,
                                dot: showingMine && unreadTotal > 0,
@@ -2036,7 +2051,7 @@ struct DYMessagesScreen: View {
         .buttonStyle(.plain)
     }
 
-    private var isClassicChrome: Bool { chromeModeRaw == DDChromeMode.duoClassic.rawValue }
+    private var isClassicChrome: Bool { DDChromeMode.isClassicChrome(chromeModeRaw) }
 
     /// 经典模式：系统竖栏里的分类胶囊（图标+文字，同视频页玻璃胶囊），聊天时多一个「更多」
     private var classicCategoryCapsule: some View {
@@ -3470,8 +3485,12 @@ struct DYEdgeSwipeBack: ViewModifier {
 struct DYForwardScreen: View {
     @AppStorage(DDChromeMode.key) private var mode = DDChromeMode.classic.rawValue
     private var usesClassicLayout: Bool {
-        if #available(iOS 27.1, *) { return mode == DDChromeMode.duoClassic.rawValue }
+        #if NO_IOS27_SDK
+        return DDChromeMode.isClassicChrome(mode)
+        #else
+        if #available(iOS 27.1, *) { return DDChromeMode.isClassicChrome(mode) }
         return false
+        #endif
     }
     let item: DYAweme
     var fromOfflineLibrary = false
@@ -4965,18 +4984,30 @@ private extension UIView {
     }
 }
 
+#if !NO_IOS27_SDK
 @available(iOS 27.1, *)
+#endif
 private struct DYVerticalBarOnly<Content: View>: View {
+    #if !NO_IOS27_SDK
     @Environment(\.toolbarVerticalEdge) private var edge
+    #else
+    private var edge: HorizontalEdge? { nil }
+    #endif
     @ViewBuilder var content: () -> Content
     var body: some View {
         if edge != nil { content() }
     }
 }
 
+#if !NO_IOS27_SDK
 @available(iOS 27.1, *)
+#endif
 private struct DYHorizontalBarOnly<Content: View>: View {
+    #if !NO_IOS27_SDK
     @Environment(\.toolbarVerticalEdge) private var edge
+    #else
+    private var edge: HorizontalEdge? { nil }
+    #endif
     @ViewBuilder var content: () -> Content
     var body: some View {
         if edge == nil { content() }
